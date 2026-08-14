@@ -1,0 +1,124 @@
+---
+slug: qlora-llama3-whisper
+title: "QLoRA Fine-Tuning: Llama 3 + Whisper"
+summary: Fine-tuning two models for a domain that generic ones handled badly, on hardware that could not have held a full fine-tune — then gating every release behind an evaluation harness.
+problem: Off-the-shelf transcription and analysis models were weakest exactly where the product needed them strongest — sales vocabulary, product names, and the messy audio of a real call.
+role: Owned the fine-tuning, quantization, and evaluation harness.
+updated: 2026-07-14
+---
+
+Generic models are trained on generic speech. On a sales call they mishear
+product names, flatten the vocabulary the analysis layer depends on, and degrade
+exactly where the audio is worst. The
+[real-time pipeline](/work/realtime-call-pipeline) sat on top of both a
+transcription model and a language model, so both needed to be domain-adapted —
+and both needed to be servable in production afterwards, at the same time, on
+the same hardware.
+
+<Results
+  items={[
+    { value: "+18%", label: "accuracy after fine-tuning" },
+    { value: "4-bit", label: "NF4 quantized base" },
+    { value: "10+", label: "iterations through the harness" },
+    { value: "2", label: "models served concurrently" },
+  ]}
+/>
+
+## Why QLoRA rather than a full fine-tune
+
+This is mostly arithmetic. For an 8B-parameter model the memory required for
+training differs by more than an order of magnitude depending on the approach:
+
+| Approach | Base weights | Gradients | Optimizer state | Rough total |
+| --- | --- | --- | --- | --- |
+| Full fine-tune (fp16, Adam) | 16 GB | 16 GB | ~64 GB | **~96 GB+** |
+| LoRA on fp16 base | 16 GB | adapters only | adapters only | **~20 GB** |
+| QLoRA on NF4 base | ~4 GB | adapters only | adapters only | **~6–8 GB** |
+
+A full fine-tune does not fit on a single 80 GB A100 once activations are
+counted — Adam alone holds two fp32 moments per parameter, which is four times
+the size of the model. Freezing the base and training low-rank adapters removes
+the gradient and optimizer cost almost entirely. Quantizing the frozen base to
+4-bit NF4 then removes most of what remains.
+
+The number that mattered commercially was not the training footprint though — it
+was that a 4-bit base leaves enough headroom to serve the fine-tuned language
+model and the fine-tuned Whisper model side by side, on hardware we already had,
+inside the latency budget the pipeline needed.
+
+## The setup
+
+<Pipeline
+  caption="Nothing reaches the serving stage without passing 04. That gate is the part I would build first if I did it again."
+  stages={[
+    {
+      label: "Data preparation",
+      detail: "Domain transcripts and analysis pairs, deduplicated and split so no call appears in both train and eval.",
+    },
+    {
+      label: "Quantize base",
+      detail: "4-bit NF4 with double quantization; base weights frozen.",
+    },
+    {
+      label: "Train adapters",
+      detail: "LoRA adapters via PEFT and LLaMA Factory, mixed-precision, on A100s.",
+      accent: true,
+    },
+    {
+      label: "Evaluation gate",
+      detail: "BLEU, ROUGE and semantic similarity against a fixed held-out set. A regression on any axis blocks the release.",
+      note: "pass/fail",
+    },
+    {
+      label: "Serve",
+      detail: "Adapters merged or loaded alongside the quantized base, both models resident together.",
+    },
+  ]}
+/>
+
+**Mixed precision with a 4-bit base needs care.** The frozen weights are 4-bit,
+the adapters train in higher precision, and the compute dtype is a separate
+choice from both. Getting that combination wrong produces training that runs,
+converges to something, and is quietly worse than it should be — the failure mode
+is not a crash, it is a mediocre result you might ship.
+
+**Splitting by call, not by sample.** Utterances from the same call are highly
+correlated. Splitting at the utterance level leaks: the eval set contains audio
+from calls the model trained on, and the numbers come out flattering and wrong.
+Splitting by call was the single change that made the evaluation trustworthy.
+
+<Note title="Where I was initially wrong">
+  I first treated evaluation as something to run after training to report a
+  result. That is backwards. Its actual job is to answer "is this release worse
+  than the last one" — and to answer it before anything ships. Once it became a
+  gate rather than a report, the fine-tuning iterations got faster, because a bad
+  run was cheap to identify and discard.
+</Note>
+
+## Evaluation
+
+Three measures, none sufficient alone:
+
+- **BLEU** for transcription fidelity — sensitive to the exact tokens, which is
+  what you want for product names and domain vocabulary.
+- **ROUGE** for summary and extraction overlap — recall-oriented, catching when
+  the model stops mentioning things it used to mention.
+- **Semantic similarity** for cases where wording legitimately varies and n-gram
+  overlap punishes a correct paraphrase.
+
+Ten-plus iterations went through this. The claim I stand behind is narrow and it
+is the one that matters: nothing regressed after deployment. Not that every
+iteration improved — several did not, and were discarded — but that no change
+made it into production while quietly making something worse.
+
+## What I'd change
+
+- **Track per-slice accuracy, not just aggregate.** An 18% aggregate improvement
+  can hide a specific accent or a specific product line getting worse. Aggregate
+  numbers are how that goes unnoticed.
+- **Adapter versioning should have been explicit from the start.** With a frozen
+  base and swappable adapters you get cheap rollback almost for free — but only
+  if adapters are versioned artefacts rather than files on a training box.
+- **Quantization deserved its own ablation.** We chose 4-bit because it made the
+  serving arithmetic work. I never rigorously measured what 8-bit would have cost
+  in memory versus gained in quality, and I should have.

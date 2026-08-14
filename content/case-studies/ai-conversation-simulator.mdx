@@ -1,0 +1,168 @@
+---
+slug: ai-conversation-simulator
+title: AI Conversation Simulator
+summary: Contact-centre agents used to be certified with static quizzes. Now they hold a live voice conversation with a simulated customer and get scored on what they actually said and did.
+problem: A multiple-choice quiz tells you whether an agent can recognise the right answer. It tells you nothing about whether they can hold the call.
+role: Built the scenario generation, the live voice loop, and the grading engine.
+updated: 2026-07-28
+---
+
+Knowmax sells knowledge management to contact centres. Its training module could
+check whether an agent had read a document, and it could ask them multiple-choice
+questions about it. What it could not do was tell you whether that agent could
+actually handle the call — pull up the right article while a customer is talking,
+follow the mandated disclosure, stay calm when the script runs out.
+
+So we replaced the quiz with a conversation.
+
+## Constraints
+
+Three things shaped every decision:
+
+- **It has to feel like a call.** If the pause after the agent stops speaking is
+  long enough to notice, the exercise stops being a role-play and becomes a
+  turn-based game. Latency is the feature.
+- **Scoring has to be defensible.** This feeds into agent certification, so a
+  score a supervisor cannot explain is worse than no score. "The model said 6/10"
+  does not survive a disagreement.
+- **Nobody wants to write scenarios.** Clients already maintain decision trees
+  and knowledge bases. If the simulator needed hand-authored scripts per client,
+  it would never get past the first deployment.
+
+## Architecture
+
+<Pipeline
+  caption="End to end. Scenario generation is offline and cached per client; everything from 02 onward runs live during the call."
+  stages={[
+    {
+      label: "Scenario generation",
+      detail: "Client decision trees + knowledge base become a customer persona, an opening complaint, and the branch points the agent must navigate.",
+      note: "offline · cached",
+    },
+    {
+      label: "Live voice loop",
+      detail: "Agent speech in, simulated-customer speech out, holding the persona and the scenario state across turns.",
+      accent: true,
+    },
+    {
+      label: "Transcript + screen capture",
+      detail: "Every turn is recorded with what the agent had on screen at the time.",
+    },
+    {
+      label: "Two-tier grading",
+      detail: "Deterministic policy checks first, then rubric-based LLM judging, plus a vision pass over the screen recording.",
+    },
+    {
+      label: "Scored report",
+      detail: "Per-criterion breakdown a supervisor can read, argue with, and act on.",
+    },
+  ]}
+/>
+
+## Generating scenarios instead of writing them
+
+Clients already encode their support logic as decision trees — the branching
+"if the customer says X, check Y" structures their agents are supposed to follow.
+That is, conveniently, a description of a conversation.
+
+The generator walks a tree and turns a path through it into a role-play: the
+persona who would plausibly be calling, the complaint that lands them at the root
+node, and the specific branch points the agent has to reach. Knowledge base
+articles attached to those nodes supply the factual ground truth — what the
+correct answer actually is, so grading has something to compare against.
+
+The useful property is that scenario coverage follows the client's own logic. If
+they add a branch to a decision tree, the simulator can generate exercises for it
+without anyone writing a script.
+
+## The live voice loop
+
+This is where the latency constraint bites. Each turn is speech-to-text, then a
+model generating the customer's next line in persona and in scenario state, then
+text-to-speech — and the agent is sitting there waiting through all of it.
+
+What made it workable:
+
+- **Stream everything that can stream.** Transcription starts while the agent is
+  still talking; synthesis starts on the first sentence the model emits rather
+  than the last. The perceived pause is the time to *first audio*, not the time
+  to a finished response.
+- **Keep the turn state small.** The model needs the persona, the scenario
+  state, and recent turns — not the whole transcript re-sent every time. Prompt
+  size is latency.
+- **Separate the actor from the judge.** The model playing the customer is not
+  the model doing the grading. Asking one model to both stay in character and
+  evaluate produces a worse actor and a worse judge, and it makes the score
+  impossible to reproduce.
+
+<Note title="Tradeoff">
+  Streaming synthesis means committing to the start of a sentence before the
+  model has finished the thought. Occasionally the customer's line would be
+  better if it could be revised halfway through — but a response that is
+  slightly less apt beats one that arrives late enough to break the illusion.
+</Note>
+
+## Grading in two tiers
+
+The instinct is to hand the transcript to a strong model with a rubric and take
+the number. That fails for the reason above: certification decisions need to be
+explainable, and an LLM score alone is neither reproducible nor arguable.
+
+So grading is layered, cheapest and most certain first.
+
+<Branch
+  caption="Tier 1 decides pass/fail on things with a correct answer. Tier 2 handles judgement. Tier 3 sees what tier 1 and 2 cannot — the screen."
+  input={{
+    label: "Transcript + screen recording",
+    detail: "One graded attempt, with per-turn timing and the UI state at each turn.",
+  }}
+  paths={[
+    {
+      label: "Deterministic policy checks",
+      detail: "Mandatory disclosures, prohibited phrases, required identity verification, ordering constraints. Rule-based, so the result is the same every run.",
+      accent: true,
+    },
+    {
+      label: "LLM-as-judge rubrics",
+      detail: "Empathy, clarity, control of the call, recovery when the customer goes off-script. Scored per criterion with the evidence quoted from the transcript.",
+    },
+    {
+      label: "VLM screen pass",
+      detail: "Did the agent actually navigate to the right article, or did they guess correctly from memory?",
+    },
+  ]}
+  output={{
+    label: "Per-criterion report",
+    detail: "Deterministic checks as pass/fail with the triggering turn; rubric scores with quoted evidence; navigation assessed separately.",
+  }}
+/>
+
+Putting the deterministic checks first matters for more than cost. Anything with
+a genuinely correct answer — did they read the disclosure, did they verify
+identity before discussing the account — should never be decided by a model.
+Those are the checks most likely to be disputed, and they are exactly the ones a
+rule can settle outright.
+
+The rubric tier is then only asked to judge things that actually require
+judgement, and it is required to quote the turn it based each score on. A score
+with evidence attached can be overturned by a supervisor who disagrees. A bare
+number cannot.
+
+The vision pass exists because the transcript is a partial record. An agent can
+say the right thing having found it in the knowledge base, or having remembered
+it, or having guessed. For training purposes those are different outcomes, and
+the only place the difference is visible is the screen.
+
+## What I'd change
+
+- **Judge calibration deserves its own harness.** Rubric scores drift when the
+  underlying model changes. A fixed set of human-scored reference conversations,
+  re-run on every model or prompt change, would catch that — the same idea as the
+  evaluation framework I built at Darwix, applied to the judge rather than the
+  product.
+- **The deterministic tier wants a proper rule language.** It grew organically,
+  and policy checks are the part clients most want to own themselves. They should
+  not need an engineer to add a required disclosure.
+- **Barge-in is the missing realism.** Real customers interrupt. Supporting that
+  properly means handling partial turns on both sides, and it would change the
+  loop design rather than extend it.

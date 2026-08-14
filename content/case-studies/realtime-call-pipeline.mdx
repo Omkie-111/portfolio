@@ -1,0 +1,131 @@
+---
+slug: realtime-call-pipeline
+title: Real-Time Call Transcription & Analysis
+summary: Streaming transcription, analysis and retrieval over 100K+ sales calls a month, with the whole chain held under two seconds so it could be used during the call rather than after it.
+problem: Post-call analytics tell a rep what they should have said. Useful for the next call, useless for this one.
+role: Built the pipeline end to end, plus the human-in-the-loop feedback loop on top.
+updated: 2026-07-20
+---
+
+Darwix AI sells conversation intelligence to sales teams. The existing shape of
+that product — record the call, analyse it afterwards, show the rep a report —
+is genuinely useful for coaching and completely useless in the moment. If the
+analysis arrives after the call has ended, the only thing it can change is the
+next one.
+
+The goal was to move analysis inside the call. That turns a batch problem into a
+latency problem, and the latency budget is set by human conversation: roughly two
+seconds is the outer edge of what a person will tolerate as a natural pause.
+
+<Results
+  items={[
+    { value: "100K+", label: "calls per month" },
+    { value: "<2s", label: "end to end" },
+    { value: "+25%", label: "insight extraction accuracy" },
+    { value: "10+", label: "eval-gated releases" },
+  ]}
+/>
+
+## Architecture
+
+<Pipeline
+  caption="The chain that has to fit inside the budget. Everything after 04 is fire-and-forget — it must not block what the rep sees."
+  stages={[
+    {
+      label: "Audio ingest",
+      detail: "Call audio arrives as a stream, chunked and pushed onto a Redis-backed queue per call.",
+    },
+    {
+      label: "Streaming transcription",
+      detail: "A QLoRA fine-tuned Whisper transcribes incrementally rather than waiting for an utterance to end.",
+      accent: true,
+    },
+    {
+      label: "Retrieval",
+      detail: "The live transcript window becomes a query against product docs, objection handling, and prior-call context.",
+    },
+    {
+      label: "Analysis + surfacing",
+      detail: "Grounded suggestion generated and pushed to the rep's screen.",
+      note: "budget ends here",
+    },
+    {
+      label: "Persist + feed back",
+      detail: "Transcript, retrieved context, and what the rep did next are written for later analysis and for the feedback loop.",
+      note: "async",
+    },
+  ]}
+/>
+
+## What actually made it fit
+
+The first working version was correct and far too slow. Three changes did most of
+the work.
+
+**Stop waiting for utterance boundaries.** The obvious design transcribes when
+someone stops talking. That is dead time — a two-second sentence costs two
+seconds before transcription even begins. Transcribing incrementally means the
+text is nearly complete by the time the speaker stops, and the remaining work is
+a short tail rather than the whole utterance.
+
+**Do retrieval on a rolling window, not the whole transcript.** Embedding the
+full call every turn gets slower as the call gets longer, which is exactly the
+wrong direction — the most valuable moments are usually late in a call. A rolling
+window keeps retrieval cost flat regardless of call length.
+
+**Get everything non-essential off the critical path.** Persistence, aggregate
+analytics, and the feedback pipeline all originally ran inline. None of them
+affect what the rep sees. Moving them behind the queue took a large amount of
+work out of the budget without changing the product at all.
+
+<Note title="The tradeoff that mattered most">
+  Incremental transcription means acting on text that may still be revised.
+  Occasionally a suggestion fires on a misheard phrase and gets superseded a
+  moment later. We decided a suggestion that is sometimes early and wrong beats
+  one that is always late and right — but that is a product judgement, not a
+  technical one, and it was worth making explicitly rather than by accident.
+</Note>
+
+## Evaluation, because "it seems better" is not a release criterion
+
+The pipeline sat on top of fine-tuned models, which meant every model change was
+a potential regression in something nobody was watching. I built an evaluation
+framework — BLEU and ROUGE for transcription and summary fidelity, semantic
+similarity for retrieval relevance — and ran it as a gate rather than a report.
+
+Ten-plus fine-tuning iterations went through it. Nothing regressed after
+deployment, which is the only claim I actually care about: not that the numbers
+went up, but that a change which quietly made something worse would have been
+caught before it shipped.
+
+The framework is described in more detail in the
+[QLoRA fine-tuning case study](/work/qlora-llama3-whisper), since that is where
+the model changes originated.
+
+## Human-in-the-loop, and why it went last
+
+The final piece was a feedback pipeline for win-call analysis: the calls that
+closed, and what distinguished them. Extraction accuracy improved about 25% over
+three months.
+
+Almost none of that came from model changes. It came from the loop — analysts
+correcting extracted insights, corrections becoming evaluation cases, evaluation
+cases exposing which prompt and retrieval failures were systematic rather than
+one-off. The model was mostly the same. The difference was that we could finally
+see what it was getting wrong.
+
+That ordering was accidental but correct. Building the feedback loop before the
+evaluation framework existed would have produced a pile of corrections with no
+way to tell whether acting on them helped.
+
+## What I'd change
+
+- **Barge-in and overlapping speech.** Two people talking at once is normal on a
+  sales call and the transcription quality drops there — which is often exactly
+  the contested moment worth analysing.
+- **Latency should have been a monitored SLO from day one.** We measured it
+  carefully while building it and then relied on it not drifting. A budget that
+  is not continuously observed is a budget you will silently lose.
+- **Retrieval quality needed its own labelled set earlier.** Semantic similarity
+  is a proxy. It tells you the retrieved passage is topically close, not that it
+  was the passage the rep needed.

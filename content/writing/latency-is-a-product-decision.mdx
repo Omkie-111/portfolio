@@ -1,0 +1,74 @@
+---
+title: Latency is a product decision
+description: Every millisecond you spend improving an answer is a millisecond the user spends not having one. That tradeoff belongs to the product, not the profiler.
+date: 2026-05-02
+tags: [latency, llm, systems]
+---
+
+When a pipeline is too slow, the instinct is to treat it as an engineering
+problem: profile it, find the hot path, make the hot path faster. That works
+right up to the point where the remaining time is all doing something useful.
+After that, going faster means doing less — and *what* to stop doing is not a
+question a profiler can answer.
+
+## The budget is set by people, not by hardware
+
+On a real-time assistance pipeline the constraint wasn't a throughput target or a
+cost ceiling. It was that a person was waiting. Roughly two seconds is the outer
+edge of what reads as a natural pause in conversation; past that, the interaction
+stops feeling live.
+
+That number came from the product, and it usefully inverted the design question.
+Not "how fast can we make this" but "what fits in two seconds" — which turns
+architecture into an allocation problem. Every stage has to justify its share.
+
+The first thing that fell out: a lot of what the pipeline did had no business
+being on the critical path at all. Persistence, aggregate analytics, the feedback
+loop that fed later model work — all of it ran inline, and none of it affected
+what the user saw. Moving it behind a queue cost nothing in capability and
+returned a large fraction of the budget. That's the cheap win, and it's usually
+available, because inline is the default that nobody chose.
+
+## Then it gets uncomfortable
+
+Once the free wins are gone, the remaining choices are genuine tradeoffs.
+
+The one I remember: transcription. The obvious design waits for someone to stop
+speaking, then transcribes the utterance. It's clean, and it's correct, and it
+wastes the entire duration of the sentence. Transcribing incrementally while the
+person is still talking means the text is nearly complete the moment they stop.
+
+But incremental transcription produces text that may still be revised. So
+downstream stages sometimes act on a phrase that turns out to be wrong, and a
+suggestion occasionally fires on a mishearing and gets superseded a moment later.
+
+There is no engineering answer to whether that's acceptable. It's a question
+about which failure the user prefers: a suggestion that is sometimes early and
+wrong, or one that is always late and right. We chose the former. What mattered
+more than the choice was making it deliberately — as a stated product position,
+not as an artefact of an optimization nobody reviewed.
+
+The same shape shows up in streaming synthesis. Starting audio on the first
+sentence a model emits means committing to the opening of a response before the
+model has finished the thought. Sometimes the sentence would have been better if
+it could be revised. That's a real cost, accepted for a real reason.
+
+## The mistake I made
+
+I treated the budget as something to hit rather than something to hold. We
+measured latency carefully while building the pipeline, confirmed it fit, and
+then relied on it continuing to fit.
+
+A budget that isn't continuously observed is a budget you will silently lose. Not
+in one dramatic regression — through a slightly larger prompt here, an extra
+retrieval hop there, none of which is individually worth objecting to. It should
+have been a monitored SLO from the first day it was met, for the same reason
+evaluation should be a gate rather than a report: the number only protects you if
+something is watching it when you aren't.
+
+## What I'd tell myself earlier
+
+Write the budget down, in the product's terms, before designing anything. "Under
+two seconds because that's a natural pause" is a design constraint. "As fast as
+possible" is not — it gives you no way to decide when to stop, and no way to know
+when you've broken it.

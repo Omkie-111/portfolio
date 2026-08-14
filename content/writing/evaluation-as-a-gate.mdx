@@ -1,0 +1,72 @@
+---
+title: Evaluation as a gate, not a report
+description: The difference between measuring a model and actually preventing regressions is mostly about when you look at the number.
+date: 2026-06-18
+tags: [evaluation, llm, practice]
+---
+
+The first evaluation harness I built did its job perfectly and changed nothing.
+
+It computed BLEU and ROUGE and semantic similarity over a held-out set, wrote the
+numbers to a file, and printed a summary. I ran it after each fine-tuning run,
+looked at the numbers, decided they seemed fine, and shipped. It was a
+measurement instrument attached to nothing.
+
+The problem wasn't the metrics. It was that the harness produced a *report*, and
+reports are advisory. Something that is advisory gets skipped on the day you're
+in a hurry — which is exactly the day you need it.
+
+## What changed
+
+I made it a gate. Same metrics, same held-out set, one difference: a regression
+on any axis fails the run, and a failed run does not get deployed.
+
+Three things followed that I hadn't predicted.
+
+**Iteration got faster, not slower.** I'd assumed a gate would slow things down.
+The opposite happened, because the expensive part of fine-tuning isn't the
+training, it's the deliberation — staring at a set of numbers trying to decide
+whether they're good enough. A threshold makes that decision once, in advance,
+when you're calm. After that, a bad run is just a bad run: discard it and move
+on.
+
+**The baseline became the interesting artefact.** Once "don't regress" is
+enforced, the previous release's numbers stop being trivia and become the
+contract. That reframes the whole activity. You're no longer asking "is this
+model good", which is unanswerable, but "is this model worse than the one
+currently in production", which is a question with an answer.
+
+**It caught things I would not have caught.** Not dramatic failures — those are
+obvious. It caught the runs that improved the metric I was optimizing and quietly
+degraded one I wasn't looking at. That is the actual failure mode of iterative
+model work, and eyeballing a summary table does not catch it.
+
+## The claim worth making
+
+After ten-plus iterations through that harness, the thing I say about it is
+narrow on purpose: nothing regressed after deployment.
+
+Not "the metrics went up." Several iterations made things worse and were thrown
+away, which is the harness working. The claim isn't that every change was an
+improvement. It's that no change made it into production while quietly making
+something worse.
+
+That's a much smaller claim than "we improved accuracy by N%", and it's the one I
+actually trust.
+
+## Where this breaks
+
+A gate is only as good as the held-out set behind it, and held-out sets rot. Mine
+had a real flaw I found late: I'd split at the utterance level rather than by
+call. Utterances from the same call are highly correlated, so the eval set
+contained audio from calls the model had trained on. The numbers were flattering
+and meaningless. Splitting by call fixed it and moved every number down.
+
+The other thing a gate hides is *aggregate* improvement masking a specific
+regression. An 18% overall gain can contain a particular accent, or a particular
+product line, getting worse. If you only threshold the aggregate you've built a
+gate that lets that through. Per-slice thresholds are the fix, and I'd add them
+from the start next time.
+
+None of which is an argument against gating. It's an argument that the gate is a
+piece of infrastructure with its own bugs, and worth treating that way.

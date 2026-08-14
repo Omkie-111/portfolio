@@ -1,0 +1,81 @@
+{
+  "capturedAt": "2026-08-14T08:13:39.340Z",
+  "repos": [
+    {
+      "name": "Image_Reducer",
+      "description": " A web interface that allows users to upload CSVs with product details, process images asynchronously, and receive real-time task status updates via webhooks",
+      "language": "Python",
+      "stars": 0,
+      "url": "https://github.com/Omkie-111/Image_Reducer",
+      "pushedAt": "2024-09-11T08:20:01Z",
+      "topics": []
+    },
+    {
+      "name": "text-to-image",
+      "description": "Web interface that generates three images in parallel using Stability AI from given prompts.",
+      "language": "Python",
+      "stars": 0,
+      "url": "https://github.com/Omkie-111/text-to-image",
+      "pushedAt": "2024-08-01T09:18:07Z",
+      "topics": []
+    },
+    {
+      "name": "credit_approval_system",
+      "description": "Web APIs for customer registration, loan eligibility check, loan creation, and loan details viewing made using Django Rest Framework, PostgreSQL and Celery.",
+      "language": "Python",
+      "stars": 1,
+      "url": "https://github.com/Omkie-111/credit_approval_system",
+      "pushedAt": "2024-01-19T15:33:12Z",
+      "topics": []
+    },
+    {
+      "name": "social-dilemma",
+      "description": "Social networking platform api focused on sharing and exploring a common social network.",
+      "language": "Python",
+      "stars": 0,
+      "url": "https://github.com/Omkie-111/social-dilemma",
+      "pushedAt": "2024-10-03T09:11:17Z",
+      "topics": []
+    },
+    {
+      "name": "Vendor_Management_System",
+      "description": "An API for vendors which includes features such as vendor profile management, purchase order tracking, and vendor performance evaluation.",
+      "language": null,
+      "stars": 1,
+      "url": "https://github.com/Omkie-111/Vendor_Management_System",
+      "pushedAt": "2023-12-29T12:41:04Z",
+      "topics": []
+    },
+    {
+      "name": "Dish_Search_App",
+      "description": "Web-based application prototype that allows you to search for dish names and get recommendations for the best matches.",
+      "language": "Python",
+      "stars": 0,
+      "url": "https://github.com/Omkie-111/Dish_Search_App",
+      "pushedAt": "2024-01-05T19:20:44Z",
+      "topics": []
+    }
+  ],
+  "languages": [
+    {
+      "name": "Python",
+      "percent": 80
+    },
+    {
+      "name": "HTML",
+      "percent": 6.7
+    },
+    {
+      "name": "CSS",
+      "percent": 6.7
+    },
+    {
+      "name": "JavaScript",
+      "percent": 6.7
+    }
+  ],
+  "contributions": {
+    "total": 0,
+    "days": []
+  }
+}
